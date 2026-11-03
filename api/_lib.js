@@ -133,7 +133,10 @@ const MORTA = /(no longer available|not available|out of stock|sold out|offer (?
 function ofertaMorta(r) {
   if (!r || !r.ok) return false;
   const corpo = String(r.txt || '');
-  if (corpo.replace(/\s/g, '').length < 500) return true;
+  /* Corpo vazio ou curto demais NÃO é prova de oferta morta: quase sempre é
+     leitura que falhou no meio (hospedagem estrangulando, conexão cortada).
+     Só acusa quando a própria página diz, com todas as letras, que acabou. */
+  if (corpo.replace(/\s/g, '').length < 500) return false;
   return MORTA.test(corpo.slice(0, 60000));
 }
 
@@ -277,6 +280,16 @@ async function confere(url, antes) {
     return { probs, saidas: (antes && antes.saidas) || [], ms: r.ms };
   }
 
+  /* Chegou 200, mas o corpo veio vazio ou bem menor do que da última vez?
+     Isso é leitura que falhou no meio, não página que mudou. Corpo truncado
+     faz a página "perder" um link de afiliado que ela tem — então aqui a
+     gente não conclui nada e não avisa. */
+  const lido = String(r.txt || '').length;
+  const antesLido = (antes && antes.bytes) || 0;
+  if (lido < 2000 || (antesLido > 20000 && lido < antesLido * 0.3)) {
+    return { probs: [], saidas: (antes && antes.saidas) || [], ms: r.ms, bytes: antesLido };
+  }
+
   const saidas = linksDeSaida(r.txt, dom);
   const tinhaAntes = !!(antes && antes.saidas && antes.saidas.length);
 
@@ -299,7 +312,7 @@ async function confere(url, antes) {
     }
   }
 
-  return { probs, saidas, ms: r.ms };
+  return { probs, saidas, ms: r.ms, bytes: lido };
 }
 
 /* ---- Telegram ---- */
