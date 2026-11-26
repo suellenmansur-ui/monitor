@@ -128,57 +128,79 @@ async function varre(opts) {
   const voltaram = [];   // estava com problema e voltou ao normal
   let checadas = 0, comProblema = 0;
 
-  for (const d of doms) {
-    if (acabou()) break;
+  // 1) lista de cada domínio em dia (sitemap, home e Radar a cada 12 h).
+  //    Em paralelo, pra um domínio lento não segurar os outros.
+  const mapas = {};
+  await emLotes(doms, 4, async (d) => {
+    if (acabou()) return;
     const dom = d.dominio || d;
     let mapa = await getJSON(K.pg(dom), {});
-
-    // lista velha (ou vazia) = procura as páginas de novo
     const idade = Date.now() - (d.listaEm || 0);
     if (!Object.keys(mapa).length || idade > 12 * 3600000 || opts.relistar) {
       await atualizaLista(dom);
       mapa = await getJSON(K.pg(dom), {});
       d.listaEm = Date.now();
     }
+    mapas[dom] = mapa;
+  });
 
-    // as mais esquecidas primeiro: assim tudo é checado por igual
-    const urls = Object.keys(mapa).sort((a, b) => (mapa[a].check || 0) - (mapa[b].check || 0));
-    const fatia = urls.slice(0, opts.porDominio || 400);
+  // 2) as páginas de TODOS os domínios numa fila só, as mais esquecidas primeiro.
+  //    Antes era um domínio de cada vez, sempre na mesma ordem: quando um domínio
+  //    grande comia o tempo, os do fim da lista nunca eram conferidos.
+  const fila = [];
+  for (const dom of Object.keys(mapas)) {
+    const mapa = mapas[dom];
+    Object.keys(mapa)
+      .sort((a, b) => (mapa[a].check || 0) - (mapa[b].check || 0))
+      .slice(0, opts.porDominio || 400)
+      .forEach((u, i) => fila.push({ dom, u, check: mapa[u].check || 0, i }));
+  }
+  // empate (ex.: páginas nunca conferidas) = alterna entre os domínios
+  fila.sort((a, b) => (a.check - b.check) || (a.i - b.i));
 
-    await emLotes(fatia, opts.paralelo || 8, async (u) => {
-      if (acabou()) return;
-      const antes = mapa[u] || {};
-      let r;
-      try { r = await confere(u, antes); }
-      catch (e) { r = { probs: [{ c: 'fora_do_ar', t: 'não consegui checar: ' + String((e && e.message) || e).slice(0, 70) }], saidas: antes.saidas || [] }; }
+  const conferidas = {};
+  await emLotes(fila, opts.paralelo || 8, async ({ dom, u }) => {
+    if (acabou()) return;
+    const mapa = mapas[dom];
+    const antes = mapa[u] || {};
+    let r;
+    try { r = await confere(u, antes); }
+    catch (e) { r = { probs: [{ c: 'fora_do_ar', t: 'não consegui checar: ' + String((e && e.message) || e).slice(0, 70) }], saidas: antes.saidas || [] }; }
 
-      checadas++;
-      const assinatura = r.probs.map((x) => x.c).sort().join(',');
-      const antesAss = (antes.probs || []).map((x) => x.c).sort().join(',');
-      const agora = Date.now();
+    checadas++;
+    const assinatura = r.probs.map((x) => x.c).sort().join(',');
+    const antesAss = (antes.probs || []).map((x) => x.c).sort().join(',');
+    const agora = Date.now();
 
-      if (r.probs.length) {
-        comProblema++;
-        const item = { dom, url: u, probs: r.probs };
-        if (assinatura !== antesAss) novos.push(item);
-        else if (agora - (antes.avisoEm || 0) > DIA) lembretes.push(item);
-      } else if (antesAss) {
-        voltaram.push({ dom, url: u });
-      }
+    if (r.probs.length) {
+      comProblema++;
+      const item = { dom, url: u, probs: r.probs };
+      if (assinatura !== antesAss) novos.push(item);
+      else if (agora - (antes.avisoEm || 0) > DIA) lembretes.push(item);
+    } else if (antesAss) {
+      voltaram.push({ dom, url: u });
+    }
 
-      mapa[u] = {
-        desde: antes.desde || agora,
-        probs: r.probs,
-        saidas: r.saidas && r.saidas.length ? r.saidas : (antes.saidas || []),
-        check: agora,
-        ms: r.ms || null,
-        avisoEm: r.probs.length
-          ? ((assinatura !== antesAss || agora - (antes.avisoEm || 0) > DIA) ? agora : (antes.avisoEm || agora))
-          : 0,
-      };
-    });
+    mapa[u] = {
+      desde: antes.desde || agora,
+      probs: r.probs,
+      saidas: r.saidas && r.saidas.length ? r.saidas : (antes.saidas || []),
+      check: agora,
+      ms: r.ms || null,
+      avisoEm: r.probs.length
+        ? ((assinatura !== antesAss || agora - (antes.avisoEm || 0) > DIA) ? agora : (antes.avisoEm || agora))
+        : 0,
+    };
+    (conferidas[dom] = conferidas[dom] || []).push(u);
+  });
 
-    await setJSON(K.pg(dom), mapa);
+  // 3) grava só o que foi conferido, por cima da lista ATUAL do banco:
+  //    página que ela excluiu durante a varredura não volta, e página nova
+  //    que entrou nesse meio-tempo não some.
+  for (const dom of Object.keys(conferidas)) {
+    const atual = await getJSON(K.pg(dom), {});
+    for (const u of conferidas[dom]) if (atual[u]) atual[u] = mapas[dom][u];
+    await setJSON(K.pg(dom), atual);
   }
 
   await setJSON(K.doms, doms);
