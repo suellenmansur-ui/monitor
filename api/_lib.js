@@ -323,7 +323,11 @@ async function confere(url, antes) {
        401/403/429, erro 5xx (o 520 da Cloudflare do produtor barrando o
        servidor da Vercel) e demora NÃO viram aviso: no clique de verdade
        esses links abrem normal. */
-    const sumiu = a.status === 404 || a.status === 410;
+    /* Tem produtor que responde 404 mas MOSTRA a página de venda inteira
+       (Quietum Plus /text). Só é sumiço se a página também tem cara de erro. */
+    const titulo = (String(a.txt || '').match(/<title[^>]*>([^<]*)/i) || [])[1] || '';
+    const paginaDeVenda = textoVisivel(a.txt).length > 3000 && !/not found|404|does not exist|doesn.t exist|error/i.test(titulo);
+    const sumiu = (a.status === 404 || a.status === 410) && !paginaDeVenda;
     if (sumiu || a.semDominio) {
       probs.push({ c: 'link_quebrado', t: 'o link de afiliado (' + host(link) + ')' + (a.semDominio ? ': ' + a.erro :' cai numa página que não existe (' + a.status + ')') });
     } else if (a.ok && ofertaMorta(a)) {
