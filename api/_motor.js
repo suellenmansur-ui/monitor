@@ -135,8 +135,11 @@ async function varre(opts) {
     if (acabou()) return;
     const dom = d.dominio || d;
     let mapa = await getJSON(K.pg(dom), {});
-    const idade = Date.now() - (d.listaEm || 0);
-    if (!Object.keys(mapa).length || idade > 12 * 3600000 || opts.relistar) {
+    /* Regra dela (03/12): no monitor só URL de campanha ATIVA no Google Ads.
+       Quem põe e tira URL é o vigia (lista dos anúncios ativos). A busca
+       automática pelo sitemap trazia de volta página sem campanha e enchia
+       o Telegram de aviso inútil — agora só roda se pedirem (relistar). */
+    if (opts.relistar) {
       await atualizaLista(dom);
       mapa = await getJSON(K.pg(dom), {});
       d.listaEm = Date.now();
