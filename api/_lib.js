@@ -72,7 +72,12 @@ async function pega(url, opt) {
     const txt = opt.corpo === false ? '' : (await r.text().catch(() => ''));
     return { ok: r.ok, status: r.status, txt, final: r.url || url, ms: Date.now() - t0, bytes: txt.length };
   } catch (e) {
-    return { ok: false, status: 0, txt: '', final: url, ms: Date.now() - t0, bytes: 0, erro: String((e && e.name === 'AbortError') ? 'demorou demais' : (e && e.message) || e).slice(0, 90) };
+    const codigo = String((e && e.cause && e.cause.code) || '');
+    /* domínio que não existe mais (NXDOMAIN) ou site sem certificado
+       (o navegador também mostra erro) = link morto de verdade */
+    const semDominio = codigo === 'ENOTFOUND';
+    const semSsl = /^(ERR_SSL|ERR_TLS|CERT_|UNABLE_TO_VERIFY|DEPTH_ZERO|SELF_SIGNED)/.test(codigo);
+    return { ok: false, status: 0, txt: '', final: url, ms: Date.now() - t0, bytes: 0, semDominio: semDominio || semSsl, erro: semDominio ? 'o domínio não existe mais' : semSsl ? 'o site do produtor não abre (erro de segurança/SSL)' : String((e && e.name === 'AbortError') ? 'demorou demais' : (e && e.message) || e).slice(0, 90) };
   } finally { clearTimeout(t); }
 }
 
@@ -129,10 +134,20 @@ function linksDeSaida(html, dominioDaPagina) {
 }
 
 /* A página de destino existe mas a oferta acabou? */
-const MORTA = /(no longer available|not available|out of stock|sold out|offer (?:has )?(?:ended|expired)|campaign (?:has )?ended|currently unavailable|this offer is closed|page not found|404 not found|esgotado|indispon[ií]vel|oferta encerrada)/i;
+/* Só frases fortes. "not available" e "esgotado" saíram: apareciam em
+   "not available on Amazon", no relógio "Tempo Esgotado!" e nas traduções
+   escondidas da JVZoo — páginas que estavam vendendo normalmente. */
+const MORTA = /(this product is no longer available|out of stock|sold out|offer (?:has )?(?:ended|expired)|campaign (?:has )?ended|this offer is closed|page not found|404 not found|oferta encerrada)/i;
+/* Lê só o texto que a pessoa vê: sem script, style e tags. */
+function textoVisivel(html) {
+  return String(html || '')
+    .replace(/<(script|style|noscript|template)\b[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ');
+}
 function ofertaMorta(r) {
   if (!r || !r.ok) return false;
-  const corpo = String(r.txt || '');
+  const corpo = textoVisivel(r.txt);
   /* Corpo vazio ou curto demais NÃO é prova de oferta morta: quase sempre é
      leitura que falhou no meio (hospedagem estrangulando, conexão cortada).
      Só acusa quando a própria página diz, com todas as letras, que acabou. */
@@ -303,11 +318,15 @@ async function confere(url, antes) {
     /* 401, 403 e 429 NAO sao link quebrado: e o site recusando robo. So acusa
        quando o endereco some de verdade (404/410), quando da erro no servidor
        de destino ou quando nao responde. */
-    const recusouRobo = a.status === 401 || a.status === 403 || a.status === 429;
-    if (recusouRobo) continue;
-    if (a.erro || !(a.status >= 200 && a.status < 400)) {
-      probs.push({ c: 'link_quebrado', t: 'o link de afiliado (' + host(link) + ')' + (a.erro ? (' ' + a.erro) : ' respondeu ' + a.status) });
-    } else if (ofertaMorta(a)) {
+    /* Só é link quebrado o que a compradora também veria quebrado:
+       endereço que sumiu (404/410) ou domínio que não existe mais.
+       401/403/429, erro 5xx (o 520 da Cloudflare do produtor barrando o
+       servidor da Vercel) e demora NÃO viram aviso: no clique de verdade
+       esses links abrem normal. */
+    const sumiu = a.status === 404 || a.status === 410;
+    if (sumiu || a.semDominio) {
+      probs.push({ c: 'link_quebrado', t: 'o link de afiliado (' + host(link) + ')' + (a.semDominio ? ': ' + a.erro :' cai numa página que não existe (' + a.status + ')') });
+    } else if (a.ok && ofertaMorta(a)) {
       probs.push({ c: 'oferta_pausada', t: 'o destino (' + host(link) + ') abre, mas parece pausado ou esgotado' });
     }
   }

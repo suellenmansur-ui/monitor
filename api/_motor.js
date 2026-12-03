@@ -172,12 +172,18 @@ async function varre(opts) {
     const antesAss = (antes.probs || []).map((x) => x.c).sort().join(',');
     const agora = Date.now();
 
+    /* Só avisa depois de ver o MESMO problema em 2 varreduras seguidas.
+       Um tropeço de uma varredura só nunca chega no Telegram. */
+    const vezes = r.probs.length ? (assinatura === antesAss ? (antes.vezes || 1) + 1 : 1) : 0;
+    const avisado = !!antes.avisado && assinatura === antesAss;
+    let avisadoAgora = avisado;
+
     if (r.probs.length) {
       comProblema++;
       const item = { dom, url: u, probs: r.probs };
-      if (assinatura !== antesAss) novos.push(item);
-      else if (agora - (antes.avisoEm || 0) > DIA) lembretes.push(item);
-    } else if (antesAss) {
+      if (vezes >= 2 && !avisado) { novos.push(item); avisadoAgora = true; }
+      else if (avisado && agora - (antes.avisoEm || 0) > DIA) lembretes.push(item);
+    } else if (antesAss && antes.avisado) {
       voltaram.push({ dom, url: u });
     }
 
@@ -187,9 +193,11 @@ async function varre(opts) {
       saidas: r.saidas && r.saidas.length ? r.saidas : (antes.saidas || []),
       check: agora,
       ms: r.ms || null,
-      avisoEm: r.probs.length
-        ? ((assinatura !== antesAss || agora - (antes.avisoEm || 0) > DIA) ? agora : (antes.avisoEm || agora))
-        : 0,
+      vezes,
+      avisado: !!(r.probs.length && avisadoAgora),
+      avisoEm: !r.probs.length ? 0
+        : (avisadoAgora && (!avisado || agora - (antes.avisoEm || 0) > DIA)) ? agora
+        : (antes.avisoEm || 0),
     };
     (conferidas[dom] = conferidas[dom] || []).push(u);
   });
